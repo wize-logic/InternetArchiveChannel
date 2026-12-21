@@ -6,7 +6,7 @@
 #include "ui/ui.h"
 
 #define APP_DIR "sd:/apps/iachannel"
-#define APP_VERSION "1.0.0"
+#define APP_VERSION "1.1.0"
 
 struct screen {
 	const char *name;

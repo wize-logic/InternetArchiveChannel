@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-10-18)
 
 - **Hours-long videos play.** FFmpeg's sample index for a 3.5 h recording (~1M samples) needs ~60 MB,
   more than the Wii has, so such a video froze at 0:00 and never started. MP4s with a big `moov`
