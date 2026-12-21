@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1 (2026-10-18)
+
+- **Images that never opened now load.** iiif.archive.org answers 400 when an image is already
+  smaller than the viewer's 1024x1024 box, and for some photos it never answers at all (the
+  "full/max" fallback hung too), so the viewer showed "Loading page..." until the request timed out
+  and then nothing. A refused or failed IIIF request (now given 30 s) falls back to the original
+  file, which the decoder shrinks if needed. Example: the Internet Archive Headquarters press photos.
+- A long results title (a search like "internet archive headquarters" in Images) ran under the
+  "Search Images" button; it now stops short of it with "...".
+- New autotest scripts: audio player, Collections, image viewer, and this fallback.
+
 ## 1.1.0 (2026-10-18)
 
 - **Hours-long videos play.** FFmpeg's sample index for a 3.5 h recording (~1M samples) needs ~60 MB,

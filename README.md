@@ -4,7 +4,7 @@ A native Nintendo Wii browser for the [Internet Archive](https://archive.org): s
 collections, audio, books, images, video and the Wayback Machine. It runs as a Homebrew Channel
 app.
 
-**Version 1.1.0** ([CHANGELOG.md](CHANGELOG.md)). Verified in Dolphin and on a
+**Version 1.1.1** ([CHANGELOG.md](CHANGELOG.md)). Verified in Dolphin and on a
 Wii running System Menu 4.3U. Not yet tested: vWii (Wii U) and other System Menu regions.
 
 ## Installing

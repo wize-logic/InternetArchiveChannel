@@ -1,0 +1,24 @@
+# Images (16:9, needs archive.org): Images category, its Search button, a NASA photo, View, zoom in.
+wait 10
+click 170 307
+waitms 15000
+log shot:images
+click 731 50
+wait 3
+type apollo 11 moon landing
+wait 1
+press PLUS
+waitms 15000
+log shot:image-results
+click 110 150
+waitms 10000
+log shot:image-item
+nopoint
+press A
+waitms 20000
+log shot:image-view
+press PLUS
+wait 30
+log shot:image-zoom
+wait 30
+quit

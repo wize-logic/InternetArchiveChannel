@@ -6,7 +6,7 @@
 #include "ui/ui.h"
 
 #define APP_DIR "sd:/apps/iachannel"
-#define APP_VERSION "1.1.0"
+#define APP_VERSION "1.1.1"
 
 struct screen {
 	const char *name;
@@ -42,6 +42,8 @@ void app_save_settings(void);
 /* Shared chrome: background, header with the screen title, safe-area content rect. Below the home
  * screen the header starts with a Back button in place of the logo. */
 struct rect app_chrome(const char *title, const char *subtitle);
+/* The same, keeping the title clear of right_w pixels at the header's right (a screen's own button). */
+struct rect app_chrome_beside(const char *title, const char *subtitle, float right_w);
 /* Going back is an on-screen button (B is for holding and dragging, as in the Internet Channel).
  * app_back: the chrome's Back button was activated this frame (call after app_chrome).
  * app_back_button: one placed by a screen without the chrome; 1 when activated. */

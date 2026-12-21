@@ -129,13 +129,20 @@ static void restore(void)
 
 /* The search button and its keyboard (a category's list, or a search inside one), opened on the
  * words last searched for. */
-static void search_button(struct rect c)
+static float search_button_w(char *label, size_t cap)
 {
 	if (!g.args.mediatype[0])
-		return;
+		return 0;
+	snprintf(label, cap, "Search %s", g.args.category);
+	return (float)font_measure(theme.body, label, -1) + 40;
+}
+
+static void search_button(struct rect c)
+{
 	char label[48];
-	snprintf(label, sizeof label, "Search %s", g.args.category);
-	float bw = (float)font_measure(theme.body, label, -1) + 40;
+	float bw = search_button_w(label, sizeof label);
+	if (bw == 0)
+		return;
 	if (ui_button(ID_SEARCH, (struct rect){c.x + c.w - bw, c.y - 74, bw, 44}, label)) {
 		osk_open(label, g.args.search[0] ? g.args.search : g.last_search, 127);
 		g.typing = 1;
@@ -291,7 +298,9 @@ static void page_bar(void)
 
 static void frame_body(void)
 {
-	struct rect c = app_chrome(g.args.title, g.total ? NULL : "Internet Archive");
+	char label[48];
+	float bw = search_button_w(label, sizeof label);
+	struct rect c = app_chrome_beside(g.args.title, g.total ? NULL : "Internet Archive", bw ? bw + 16 : 0);
 	poll_request();
 	float drag_dx = 0, drag_dy = 0;
 	if (!g.typing)

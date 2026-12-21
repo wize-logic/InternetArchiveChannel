@@ -31,6 +31,11 @@ int app_back(void)
 
 struct rect app_chrome(const char *title, const char *subtitle)
 {
+	return app_chrome_beside(title, subtitle, 0);
+}
+
+struct rect app_chrome_beside(const char *title, const char *subtitle, float right_w)
+{
 	float w = (float)draw_width();
 	draw_rect_vgradient((struct rect){0, 0, w, UI_H}, theme.bg_top, theme.bg_bottom);
 	struct rect s = ui_safe_area();
@@ -44,10 +49,11 @@ struct rect app_chrome(const char *title, const char *subtitle)
 	} else {
 		draw_mark(s.x + 4, s.y + 6, 1.1f, theme.text);
 	}
-	font_draw_clipped(theme.title, tx, s.y + 2, theme.text, title, (int)(s.x + s.w - tx));
+	int text_w = (int)(s.x + s.w - right_w - tx);
+	font_draw_clipped(theme.title, tx, s.y + 2, theme.text, title, text_w);
 	if (subtitle)
 		font_draw_clipped(theme.small, tx, s.y + 2 + (float)font_line_height(theme.title) - 4,
-			theme.text_dim, subtitle, (int)(s.x + s.w - tx));
+			theme.text_dim, subtitle, text_w);
 	float top = s.y + 78;
 	draw_rect((struct rect){s.x, top - 10, s.w, 2}, RGBA(0xff, 0xff, 0xff, 0x18));
 	float hint_h = (float)font_line_height(theme.small) + 12;

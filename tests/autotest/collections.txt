@@ -1,0 +1,12 @@
+# Collections (16:9, needs archive.org): the Collections list, then the first collection.
+wait 10
+click 427 307
+waitms 15000
+log shot:collections
+nopoint
+press DOWN
+wait 5
+press A
+waitms 15000
+log shot:collection
+quit

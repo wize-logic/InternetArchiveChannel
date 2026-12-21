@@ -22,7 +22,7 @@ struct page {
 	http_req *req;
 	struct image img;
 	int failed;
-	int own_size; /* IIIF refused to fit it in the box (it is smaller): asked for its own size */
+	int direct; /* IIIF refused (the image is smaller than the box) or hung: fetching the file itself */
 };
 
 static struct {
@@ -114,22 +114,29 @@ static void count_poll(void)
 		g.text_mode = 1;
 }
 
-static void page_url(int index, int own_size, char *url, size_t cap)
+/* Images go through IIIF, scaled to fit 1024x1024. iiif.archive.org answers 400 for an image
+ * already smaller than that, and for some files it never answers at all (its "full/max" too),
+ * so those fall back to the original file, which the decoder shrinks if it must. */
+static void page_url(int index, int direct, char *url, size_t cap)
 {
 	if (g.a.is_book)
 		ia_book_page_url(url, cap, g.a.id, index, BOOK_WIDTH);
+	else if (direct)
+		ia_file_url(url, cap, g.a.id, g.a.files[index]);
 	else
-		ia_iiif_url(url, cap, g.a.id, g.a.files[index], own_size ? 0 : 1024, 1024);
+		ia_iiif_url(url, cap, g.a.id, g.a.files[index], 1024, 1024);
 }
 
-static http_req *page_request(int index, int own_size, int priority)
+static http_req *page_request(int index, int direct, int priority)
 {
 	char url[1024];
-	page_url(index, own_size, url, sizeof url);
+	page_url(index, direct, url, sizeof url);
 	struct http_opts o;
 	http_opts_default(&o);
 	o.priority = priority;
 	o.max_body = 4u << 20;
+	if (!g.a.is_book && !direct)
+		o.timeout_ms = 30000;
 	return http_get(url, &o);
 }
 
@@ -156,7 +163,7 @@ static void schedule(void)
 			if (p->index >= 0)
 				continue;
 			p->index = idx;
-			p->own_size = 0;
+			p->direct = 0;
 			p->req = page_request(idx, 0, k == 0 ? 10 : 1);
 			break;
 		}
@@ -167,9 +174,10 @@ static void schedule(void)
 		if (!p->req || http_state(p->req) == HTTP_PENDING)
 			continue;
 		const struct http_result *r = http_result(p->req);
-		if (!g.a.is_book && !p->own_size && http_state(p->req) == HTTP_DONE && r->status == 400) {
+		if (!g.a.is_book && !p->direct && !(http_state(p->req) == HTTP_DONE && r->status == 200)) {
+			WL_LOG_W("VIEWER", "page %d: IIIF status %d, fetching the file", p->index, r->status);
 			http_release(p->req);
-			p->own_size = 1;
+			p->direct = 1;
 			p->req = page_request(p->index, 1, p->index == g.page ? 10 : 1);
 			continue;
 		}

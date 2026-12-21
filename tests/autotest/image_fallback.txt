@@ -1,0 +1,25 @@
+# Image viewer fallback and a long results title (16:9, needs archive.org). iiif.archive.org
+# answers 400 for this item's 300 px image and never answers for its other one; both should load
+# from the file itself. The results title must stop short of the "Search Images" button.
+wait 10
+click 170 307
+waitms 15000
+click 731 50
+wait 3
+type internet archive headquarters
+wait 1
+press PLUS
+waitms 15000
+log shot:long-title
+click 110 150
+waitms 10000
+nopoint
+press A
+waitms 15000
+log shot:image-1
+click 452 428
+wait 3
+nopoint
+waitms 45000
+log shot:image-2
+quit

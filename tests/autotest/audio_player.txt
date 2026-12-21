@@ -1,0 +1,18 @@
+# Audio player (16:9, needs archive.org): Audio category, first item, Listen, play 30 s.
+wait 10
+click 427 207
+waitms 15000
+log shot:audio
+click 110 150
+waitms 10000
+log shot:audio-item
+nopoint
+press A
+waitms 30000
+log shot:audio-playing
+press DOWN
+wait 5
+press A
+waitms 15000
+log shot:audio-next
+quit
