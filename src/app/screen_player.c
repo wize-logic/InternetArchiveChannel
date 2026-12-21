@@ -94,7 +94,7 @@ static void frame(void)
 	snprintf(times, sizeof times, "%s / %s", t1, t2);
 	font_draw(theme.small, c.x, by + 22, theme.text_dim, times, -1);
 	const char *status = st == PL_LOADING ? "Loading..." : st == PL_ERROR ? player_error() : "";
-	if (st == PL_PLAYING && player_buffer_level() < 0.05f && dur > 0 && pos < dur - 2)
+	if (player_buffering())
 		status = "Buffering...";
 	if (!np->active)
 		status = "Stopped";

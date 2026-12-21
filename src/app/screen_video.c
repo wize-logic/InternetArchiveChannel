@@ -84,7 +84,13 @@ static void frame(void)
 		return;
 	}
 	/* Quick controls without the OSD: A pauses, left/right seek. */
+	int buffering = player_buffering();
 	if (g.osd_frames == 0) {
+		if (buffering) {
+			float x = (float)draw_width() / 2 - 75;
+			draw_rect((struct rect){x, UI_H / 2 - 20, 150, 40}, RGBA(0, 0, 0, 0xD0));
+			font_draw(theme.small, x + 18, UI_H / 2 - 11, theme.text, "Buffering...", -1);
+		}
 		if (ui_pressed(BTN_A))
 			player_pause(st != PL_PAUSED);
 		if (ui_pressed(BTN_RIGHT))
@@ -112,8 +118,7 @@ static void frame(void)
 	char t1[24], t2[24], times[64];
 	nowplaying_format_time(pos, t1, sizeof t1);
 	nowplaying_format_time(dur, t2, sizeof t2);
-	snprintf(times, sizeof times, "%s / %s%s", t1, t2,
-		st == PL_PLAYING && player_buffer_level() < 0.02f && pos < dur - 2 ? "   Buffering..." : "");
+	snprintf(times, sizeof times, "%s / %s%s", t1, t2, buffering ? "   Buffering..." : "");
 	font_draw(theme.small, s.x, bar.y + 18, theme.text_dim, times, -1);
 	float bw = 100, bh = 40, gap = 10, bx = s.x + s.w - 4 * bw - 3 * gap, by = bar.y + 18;
 	if (ui_button(ID_BACK30, (struct rect){bx, by, bw, bh}, "-30s"))

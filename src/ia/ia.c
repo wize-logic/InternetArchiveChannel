@@ -220,7 +220,7 @@ int ia_metadata_url(char *out, size_t cap, const char *id)
 
 int ia_file_url(char *out, size_t cap, const char *id, const char *file_name)
 {
-	char eid[IA_ID_MAX * 3], ename[1024];
+	char eid[IA_ID_MAX * 3], ename[1536];
 	if (url_encode(id, eid, sizeof eid) < 0)
 		return -1;
 	/* Encode each path segment, keeping the slashes of files in subdirectories. */
@@ -346,7 +346,9 @@ int ia_parse_item(const char *json, struct ia_item *out)
 		cJSON_ArrayForEach(f, files)
 		{
 			const char *name = json_str(f, "name");
-			if (!name)
+			/* A truncated name would be a URL to a file that doesn't exist. (TV recordings
+			 * often carry long names: the channel, the date and every show on the tape.) */
+			if (!name || strlen(name) >= sizeof out->files[0].name)
 				continue;
 			struct ia_file *x = &out->files[out->file_count++];
 			copy_str(x->name, sizeof x->name, name);

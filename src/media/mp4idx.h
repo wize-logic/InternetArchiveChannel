@@ -1,9 +1,8 @@
-/* A compact MP4/MOV sample index for files too big for FFmpeg's own.
+/* A compact MP4/MOV sample index for long recordings.
  *
- * FFmpeg's mov demuxer keeps a 24-byte index entry for every sample, which for a 3.5 h recording
- * (~1M samples) is ~60 MB: more than the Wii has. This reader walks the `moov` once and keeps only
- * the raw sample tables (sizes, chunk offsets, run-length timing), ~8 bytes a sample. It then hands
- * out samples one at a time, in file order, for the player to feed straight to the decoders.
+ * FFmpeg's MOV demuxer expands the sample tables to per-sample indexes. This reader keeps just the
+ * compact tables (sizes, chunk offsets at their original width, run-length timing) and hands out
+ * samples one at a time in file order.
  *
  * Supports H.264 (avc1/avc3) video and AAC audio in plain (non-fragmented) files. Libav-free, so
  * the host tests can run it on a file. */
@@ -56,6 +55,8 @@ void mp4idx_close(mp4idx *x);
 const struct mp4_track_info *mp4idx_track(const mp4idx *x, enum mp4_kind kind);
 double mp4idx_duration(const mp4idx *x); /* seconds, 0 if unknown */
 size_t mp4idx_bytes(const mp4idx *x);    /* memory held by the index */
+/* True if there are no extra A/V tracks or trailing edits that need the general demuxer. */
+int mp4idx_complete(const mp4idx *x);
 
 /* Tracks that next() produces. All present tracks are on by default. */
 void mp4idx_enable(mp4idx *x, enum mp4_kind kind, int on);

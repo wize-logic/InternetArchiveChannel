@@ -155,6 +155,28 @@ int main(int argc, char **argv)
 	CHECK(tx >= 0 && strcmp(it.files[tx].name, "16713.txt") == 0);
 	ia_item_free(&it);
 
+	/* A TV recording with a long file name (213 chars, item 20240803_20240803_2015): kept whole,
+	 * so its URL names the real file. A name too long to keep is left out, never truncated. */
+	{
+		static const char longname[] = "KOAA-5 late December 1998  Wheel of Fortune - Jeopardy - Seinfeld - "
+					       "December 11, 2003 -Conan O'Brein - December 9, 2003 Last Call with Carson "
+					       "Daly - Wheel of Fortune- Jepoady - Joan of Arcadia (first 30 mins.).mp4";
+		char huge[400], json_long[1200], url[1024];
+		memset(huge, 'x', sizeof huge - 5);
+		memcpy(huge + sizeof huge - 5, ".mp4", 5);
+		snprintf(json_long, sizeof json_long,
+			"{\"metadata\":{\"identifier\":\"tv\",\"mediatype\":\"movies\"},\"files\":["
+			"{\"name\":\"%s\",\"format\":\"h.264\",\"height\":\"480\",\"length\":\"3600\"},"
+			"{\"name\":\"%s\",\"format\":\"MPEG4\",\"height\":\"480\",\"length\":\"3600\",\"size\":\"6843000000\"}]}",
+			huge, longname);
+		CHECK(ia_parse_item(json_long, &it) == 0 && it.file_count == 1);
+		v = ia_pick_video(&it, NULL);
+		CHECK(v == 0 && strcmp(it.files[0].name, longname) == 0);
+		CHECK(v == 0 && ia_file_url(url, sizeof url, "tv", it.files[v].name) == 0 &&
+			strstr(url, "%28first%2030%20mins.%29.mp4") != NULL);
+		ia_item_free(&it);
+	}
+
 	/* Text reflow: OCR lines rejoined into paragraphs, hyphenation undone, spaces collapsed. */
 	snprintf(path, sizeof path, "%s/goody_djvu.txt", dir);
 	json = slurp(path);

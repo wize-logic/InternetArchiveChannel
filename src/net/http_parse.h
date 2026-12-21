@@ -10,6 +10,7 @@ struct http_head {
 	int64_t content_length; /* -1 if absent */
 	int chunked;
 	int keep_alive;   /* HTTP/1.1 default unless "Connection: close" */
+	int64_t range_start, range_end; /* inclusive, -1 if absent */
 	int64_t range_total; /* from Content-Range ".../total", -1 if absent */
 	int retry_after;     /* seconds, -1 if absent */
 	char location[1024];

@@ -1,5 +1,6 @@
 #include "net/http.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,7 @@ struct conn {
 
 struct http_req {
 	struct http_result res;
-	volatile int state; /* enum http_state; written under g.lock */
+	atomic_int state;    /* publishes the completed result */
 	int released;       /* app let go while pending; the net thread frees it */
 
 	struct http_opts opts;
@@ -191,10 +192,13 @@ static void finish(struct http_req *r, enum http_state st, int err)
 	r->res.error = err;
 	r->res.status = r->hh.status;
 	r->res.elapsed_ms = (uint32_t)(plat_ms() - r->start_ms);
-	char full[URL_HOST_MAX + URL_PATH_MAX + 16];
-	snprintf(full, sizeof full, "%s://%s%s", r->url.https ? "https" : "http", r->url.host, r->url.path);
-	memcpy(r->res.final_url, full, sizeof r->res.final_url - 1);
-	r->res.final_url[sizeof r->res.final_url - 1] = '\0';
+	char port[8] = "";
+	if (r->url.port != (r->url.https ? 443 : 80))
+		snprintf(port, sizeof port, ":%u", (unsigned)r->url.port);
+	int n = snprintf(r->res.final_url, sizeof r->res.final_url, "%s://%s%s%s",
+		r->url.https ? "https" : "http", r->url.host, port, r->url.path);
+	if (n >= (int)sizeof r->res.final_url)
+		r->res.final_url[0] = '\0';
 	if (r->res.body)
 		r->res.body[r->res.body_len] = '\0';
 	if (st == HTTP_DONE)
@@ -318,16 +322,21 @@ static int body_append(struct http_req *r, const uint8_t *data, size_t n)
 {
 	if (r->discard || n == 0)
 		return 0;
-	size_t need = r->res.body_len + n + 1;
-	if (need - 1 > r->opts.max_body)
+	if (n > r->opts.max_body - r->res.body_len || n >= SIZE_MAX - r->res.body_len)
 		return HTTP_ERR_TOO_LARGE;
+	size_t need = r->res.body_len + n + 1;
 	if (need > r->cap) {
-		size_t cap = r->cap ? r->cap : 16384;
-		while (cap < need)
-			cap *= 2;
-		if (r->hh.content_length > 0 && (size_t)r->hh.content_length + 1 > cap &&
-			(size_t)r->hh.content_length <= r->opts.max_body)
+		size_t cap = need;
+		/* Reserve exactly one response for fixed-size ranges. Doubling an allocation
+		 * for a 512 KiB response plus its terminator can waste almost another 512 KiB. */
+		if (!r->hh.chunked && r->hh.content_length >= 0 && (uint64_t)r->hh.content_length >= need - 1 &&
+			(uint64_t)r->hh.content_length <= r->opts.max_body && (uint64_t)r->hh.content_length < SIZE_MAX) {
 			cap = (size_t)r->hh.content_length + 1;
+		} else if (r->cap <= SIZE_MAX / 2) {
+			size_t grown = r->cap ? 2 * r->cap : 16384;
+			if (grown > cap)
+				cap = grown - 1 > r->opts.max_body ? r->opts.max_body + 1 : grown;
+		}
 		uint8_t *nb = realloc(r->res.body, cap);
 		if (!nb)
 			return HTTP_ERR_NOMEM;
@@ -418,8 +427,10 @@ static void head_parsed(struct http_req *r)
 	if (h->date[0])
 		tls_note_server_date(h->date);
 	snprintf(r->res.content_type, sizeof r->res.content_type, "%s", h->content_type);
-	r->res.total_size = h->range_total >= 0 ? h->range_total : h->content_length;
 	int st = h->status;
+	r->res.range_start = h->range_start;
+	r->res.range_end = h->range_end;
+	r->res.total_size = st == 206 || st == 416 ? h->range_total : h->content_length;
 	r->discard = (st >= 300 && st < 400 && h->location[0]) ||
 		((st == 429 || st == 503 || st == 500 || st == 502 || st == 504) && r->attempts + 1 < MAX_ATTEMPTS);
 	if (h->chunked) {
@@ -754,8 +765,10 @@ void http_shutdown(void)
 			next = r->next;
 			if (r->released)
 				free_req(r);
-			else
-				r->state = HTTP_FAILED, r->res.error = HTTP_ERR_SHUTDOWN;
+			else {
+				r->res.error = HTTP_ERR_SHUTDOWN;
+				r->state = HTTP_FAILED;
+			}
 		}
 	g.incoming = g.active = NULL;
 }
@@ -766,6 +779,7 @@ http_req *http_get(const char *url, const struct http_opts *opts)
 	struct http_req *r = calloc(1, sizeof *r);
 	if (!r)
 		return &oom;
+	atomic_init(&r->state, HTTP_PENDING);
 	if (opts)
 		r->opts = *opts;
 	else
@@ -778,15 +792,15 @@ http_req *http_get(const char *url, const struct http_opts *opts)
 	r->start_ms = plat_ms();
 	r->deadline_ms = r->start_ms + (uint64_t)r->opts.timeout_ms;
 	if (url_parse(url, &r->url) != 0) {
-		r->state = HTTP_FAILED;
 		r->res.error = HTTP_ERR_URL;
+		r->state = HTTP_FAILED;
 		return r;
 	}
 	r->first = r->url;
 	plat_mutex_lock(&g.lock);
 	if (!g.running) {
-		r->state = HTTP_FAILED;
 		r->res.error = HTTP_ERR_SHUTDOWN;
+		r->state = HTTP_FAILED;
 	} else {
 		r->next = g.incoming;
 		g.incoming = r;
@@ -807,7 +821,7 @@ const struct http_result *http_result(const http_req *r)
 
 void http_release(http_req *r)
 {
-	if (!r || (r->res.error == HTTP_ERR_NOMEM && r->state == HTTP_FAILED && !r->start_ms))
+	if (!r || (http_state(r) == HTTP_FAILED && r->res.error == HTTP_ERR_NOMEM && !r->start_ms))
 		return; /* the static out-of-memory request */
 	plat_mutex_lock(&g.lock);
 	if (r->state == HTTP_PENDING && g.running) {

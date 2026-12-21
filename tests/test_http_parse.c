@@ -35,8 +35,19 @@ int main(void)
 		"Date: Fri, 09 Oct 2026 17:15:59 GMT\r\n";
 	CHECK(http_parse_head(head, strlen(head), &h) == 0);
 	CHECK(h.status == 206 && h.content_length == 100 && h.range_total == 38874589);
+	CHECK(h.range_start == 0 && h.range_end == 99);
 	CHECK(h.keep_alive && !h.chunked && strcmp(h.content_type, "video/mp4") == 0);
 	CHECK(strcmp(h.date, "Fri, 09 Oct 2026 17:15:59 GMT") == 0);
+
+	const char *wide = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4294967296-4294967395/*\r\n";
+	CHECK(http_parse_head(wide, strlen(wide), &h) == 0);
+	CHECK(h.range_start == INT64_C(4294967296) && h.range_end == INT64_C(4294967395) && h.range_total == -1);
+	const char *unsat = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */4294967396\r\n";
+	CHECK(http_parse_head(unsat, strlen(unsat), &h) == 0);
+	CHECK(h.range_start == -1 && h.range_end == -1 && h.range_total == INT64_C(4294967396));
+	const char *invalid = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9223372036854775808/*\r\n";
+	CHECK(http_parse_head(invalid, strlen(invalid), &h) == 0);
+	CHECK(h.range_start == -1 && h.range_end == -1 && h.range_total == -1);
 
 	const char *redir = "HTTP/1.1 302 Found\r\nLocation:  https://ia800.us.archive.org/x  \r\nConnection: close\r\n";
 	CHECK(http_parse_head(redir, strlen(redir), &h) == 0);

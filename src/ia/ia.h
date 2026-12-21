@@ -49,7 +49,7 @@ enum ia_media { IA_MEDIA_OTHER = 0, IA_MEDIA_MOVIES, IA_MEDIA_AUDIO, IA_MEDIA_TE
 	IA_MEDIA_COLLECTION, IA_MEDIA_WEB };
 
 struct ia_file {
-	char name[192];
+	char name[320]; /* files with longer names are left out, not truncated */
 	char format[40];
 	int64_t size;
 	float length; /* seconds, 0 if unknown */

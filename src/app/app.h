@@ -79,7 +79,7 @@ struct results_args {
 #define NP_MAX_TRACKS 256
 struct np_track {
 	char title[128];
-	char url[512];
+	char url[1024];
 	float length;
 };
 struct nowplaying {

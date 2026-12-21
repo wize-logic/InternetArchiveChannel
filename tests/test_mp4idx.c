@@ -313,6 +313,7 @@ int main(int argc, char **argv)
 	CHECK(ai && ai->codec == MP4_CODEC_AAC && ai->channels == 2 && ai->sample_rate == 48000);
 	CHECK(ai && ai->extradata_size == 2 && ai->extradata[0] == 0x11 && ai->extradata[1] == 0x90);
 	CHECK(mp4idx_duration(x) > 0.19 && mp4idx_duration(x) < 0.21 + 0.1);
+	CHECK(mp4idx_bytes(x) == 112); /* Keep the two stco entries at 32 bits and the co64 entries at 64 bits. */
 
 	/* Samples come in file order, interleaved across the tracks. */
 	static const struct {

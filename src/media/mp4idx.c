@@ -32,10 +32,11 @@ struct cursor {
 
 struct trk {
 	int kind; /* enum mp4_kind, -1 until hdlr */
-	int claimed, skip;
+	int claimed;
 	struct mp4_track_info info;
 	uint32_t timescale;
 	uint64_t mdhd_duration;
+	uint64_t edit_duration;
 	int64_t media_time;  /* start of the media in the edit list, track ticks */
 	int64_t delay_movie; /* leading empty edit, movie ticks */
 	int64_t delay;       /* the same in track ticks */
@@ -49,8 +50,9 @@ struct trk {
 	int has_stss;
 	struct stsc_run *stsc;
 	uint32_t stsc_n;
-	uint64_t *co;
+	void *co;
 	uint32_t co_n;
+	int co_wide;
 	int enabled;
 	struct cursor cur;
 };
@@ -59,6 +61,7 @@ struct mp4idx {
 	struct trk *trk[MP4_KINDS];
 	size_t bytes;
 	uint32_t movie_ts;
+	int partial;
 };
 
 /* ---- reading ---------------------------------------------------------------------------- */
@@ -130,11 +133,11 @@ static int rd32(struct parser *p, uint32_t *v)
 /* Memory for a table of n entries; counted against the index budget. */
 static void *table(struct parser *p, uint32_t n, size_t each)
 {
-	size_t bytes = (size_t)n * each;
-	if (p->x->bytes + bytes > MAX_INDEX_BYTES) {
+	if (n > (MAX_INDEX_BYTES - p->x->bytes) / each) {
 		fail(p, "This video's index is too big for the Wii's memory.");
 		return NULL;
 	}
+	size_t bytes = (size_t)n * each;
 	void *m = malloc(bytes ? bytes : 1);
 	if (!m) {
 		fail(p, "Out of memory reading the video index.");
@@ -154,7 +157,7 @@ struct box {
 /* 1 with the next box, 0 at the end of the parent. */
 static int next_box(struct parser *p, int64_t limit, struct box *b)
 {
-	if (p->failed || p->pos + 8 > limit)
+	if (p->failed || limit - p->pos < 8)
 		return 0;
 	uint8_t h[16];
 	b->start = p->pos;
@@ -164,14 +167,14 @@ static int next_box(struct parser *p, int64_t limit, struct box *b)
 	b->type = be32(h + 4);
 	b->payload = b->start + 8;
 	if (size == 1) {
-		if (rd(p, h + 8, 8))
+		if (limit - p->pos < 8 || rd(p, h + 8, 8))
 			return 0;
 		size = be64(h + 8);
 		b->payload = b->start + 16;
 	} else if (size == 0) {
 		size = (uint64_t)(limit - b->start);
 	}
-	if (size < (uint64_t)(b->payload - b->start) || b->start + (int64_t)size > limit) {
+	if (size < (uint64_t)(b->payload - b->start) || size > (uint64_t)(limit - b->start)) {
 		fail(p, "The video index is damaged.");
 		return 0;
 	}
@@ -274,7 +277,7 @@ static void read_stsd(struct parser *p, const struct box *b)
 		return;
 	}
 	uint32_t esize = be32(buf + 8), type = be32(buf + 12);
-	if (esize < 16 || (int64_t)esize + 8 > n)
+	if (be32(buf + 4) != 1 || esize < 16 || (int64_t)esize + 8 > n)
 		goto out;
 	const uint8_t *e = buf + 8; /* the first sample entry */
 	size_t elen = esize;
@@ -304,7 +307,7 @@ static void read_stsd(struct parser *p, const struct box *b)
 			}
 		}
 	}
-	if (codec != MP4_CODEC_NONE && !p->x->trk[t->kind]) {
+	if (codec != MP4_CODEC_NONE && !p->x->trk[t->kind] && e[14] == 0 && e[15] == 1) {
 		t->extra = malloc(extra_n ? extra_n : 1);
 		if (t->extra) {
 			memcpy(t->extra, extra, extra_n);
@@ -396,14 +399,25 @@ static void read_stsc(struct parser *p, const struct box *b)
 	struct stsc_run *r = table(p, count, sizeof *r);
 	if (!r)
 		return;
-	for (uint32_t i = 0; i < count; i++) {
-		uint32_t v[3];
-		if (read_u32s(p, v, 3)) {
+	uint8_t buf[12 * 256];
+	uint32_t last = 0;
+	for (uint32_t done = 0; done < count;) {
+		uint32_t n = count - done < sizeof buf / 12 ? count - done : sizeof buf / 12;
+		if (rd(p, buf, n * 12)) {
 			free(r);
 			return;
 		}
-		r[i].first = v[0];
-		r[i].spc = v[1];
+		for (uint32_t i = 0; i < n; i++, done++) {
+			const uint8_t *entry = buf + i * 12;
+			uint32_t first = be32(entry), spc = be32(entry + 4);
+			if (first <= last || (!done && first != 1) || !spc || be32(entry + 8) != 1) {
+				free(r);
+				fail(p, "Unsupported MP4 sample-to-chunk table.");
+				return;
+			}
+			r[done] = (struct stsc_run){first, spc};
+			last = first;
+		}
 	}
 	p->t->stsc = r;
 	p->t->stsc_n = count;
@@ -411,26 +425,35 @@ static void read_stsc(struct parser *p, const struct box *b)
 
 static void read_chunk_offsets(struct parser *p, const struct box *b, int wide)
 {
+	size_t each = wide ? 8 : 4;
 	uint32_t count;
-	if (table_header(p, b, 0, wide ? 8 : 4, &count))
+	if (table_header(p, b, 0, each, &count))
 		return;
-	uint64_t *co = table(p, count, sizeof *co);
+	void *co = table(p, count, each);
 	if (!co)
 		return;
-	uint8_t buf[4096];
-	size_t each = wide ? 8 : 4;
-	for (uint32_t done = 0; done < count;) {
-		uint32_t n = count - done < sizeof buf / each ? count - done : (uint32_t)(sizeof buf / each);
-		if (rd(p, buf, n * each)) {
+	if (!wide) {
+		if (read_u32s(p, co, count)) {
 			free(co);
 			return;
 		}
-		for (uint32_t i = 0; i < n; i++)
-			co[done + i] = wide ? be64(buf + i * 8) : be32(buf + i * 4);
-		done += n;
+	} else {
+		uint64_t *offsets = co;
+		uint8_t buf[4096];
+		for (uint32_t done = 0; done < count;) {
+			uint32_t n = count - done < sizeof buf / 8 ? count - done : sizeof buf / 8;
+			if (rd(p, buf, n * 8)) {
+				free(co);
+				return;
+			}
+			for (uint32_t i = 0; i < n; i++)
+				offsets[done + i] = be64(buf + i * 8);
+			done += n;
+		}
 	}
 	p->t->co = co;
 	p->t->co_n = count;
+	p->t->co_wide = wide;
 }
 
 static void read_elst(struct parser *p, const struct box *b)
@@ -441,17 +464,29 @@ static void read_elst(struct parser *p, const struct box *b)
 	unsigned version = h[0];
 	uint32_t count = be32(h + 4);
 	size_t each = version == 1 ? 20 : 12;
-	for (uint32_t i = 0; i < count && i < 8 && p->pos + (int64_t)each <= b->end; i++) {
+	if (version > 1 || count > 2 || (int64_t)(count * each) > b->end - p->pos) {
+		fail(p, "Unsupported MP4 edit list.");
+		return;
+	}
+	for (uint32_t i = 0; i < count; i++) {
 		uint8_t e[20];
 		if (rd(p, e, each))
 			return;
-		int64_t dur = version == 1 ? (int64_t)be64(e) : be32(e);
+		uint64_t dur = version == 1 ? be64(e) : be32(e);
 		int64_t mt = version == 1 ? (int64_t)be64(e + 8) : (int32_t)be32(e + 4);
-		if (mt >= 0) { /* the first real edit sets where the media starts */
-			p->t->media_time = mt;
+		if (be32(e + each - 4) != 0x10000) {
+			fail(p, "Unsupported MP4 edit rate.");
 			return;
 		}
-		p->t->delay_movie += dur; /* an empty edit before it delays the track */
+		if (i + 1 == count && mt >= 0) {
+			p->t->media_time = mt;
+			p->t->edit_duration = dur;
+		} else if (!i && count == 2 && mt == -1 && dur <= UINT32_MAX) {
+			p->t->delay_movie = (int64_t)dur;
+		} else {
+			fail(p, "Unsupported MP4 edit list.");
+			return;
+		}
 	}
 }
 
@@ -460,17 +495,18 @@ static void parse_boxes(struct parser *p, int64_t end, int depth);
 static void finish_trak(struct parser *p, struct trk *t)
 {
 	if (!t->claimed) {
+		if (t->kind >= 0)
+			p->x->partial = 1;
 		free_trk(t);
 		return;
 	}
 	if (p->failed || !t->nsamples || !t->stts_n || !t->stsc_n || !t->co_n || !t->timescale ||
-		(!t->uniform && !t->sizes)) {
-		p->x->trk[t->kind] = NULL; /* an incomplete track is no track */
+		t->timescale > INT32_MAX || t->stsc[t->stsc_n - 1].first > t->co_n || (!t->uniform && !t->sizes)) {
+		fail(p, "The video index is incomplete.");
+		p->x->trk[t->kind] = NULL;
 		free_trk(t);
 		return;
 	}
-	if (p->x->movie_ts)
-		t->delay = t->delay_movie * t->timescale / p->x->movie_ts;
 	t->enabled = 1;
 	t->info.present = 1;
 	t->info.timescale = t->timescale;
@@ -484,6 +520,9 @@ static void parse_boxes(struct parser *p, int64_t end, int depth)
 		struct trk *t = p->t;
 		int tables = t && t->claimed; /* only the kept tracks' tables are read */
 		switch (b.type) {
+		case FOURCC('m', 'v', 'e', 'x'):
+			fail(p, "Fragmented MP4 needs the standard demuxer.");
+			break;
 		case FOURCC('m', 'o', 'o', 'v'):
 		case FOURCC('m', 'd', 'i', 'a'):
 		case FOURCC('m', 'i', 'n', 'f'):
@@ -601,6 +640,11 @@ static uint32_t sample_size(const struct trk *t, uint32_t i)
 	return t->sizes ? t->sizes[i] : t->uniform;
 }
 
+static int64_t chunk_offset(const struct trk *t, uint32_t i)
+{
+	return t->co_wide ? (int64_t)((const uint64_t *)t->co)[i] : ((const uint32_t *)t->co)[i];
+}
+
 static void cursor_set(const struct trk *t, struct cursor *c, uint32_t s)
 {
 	memset(c, 0, sizeof *c);
@@ -631,7 +675,7 @@ static void cursor_set(const struct trk *t, struct cursor *c, uint32_t s)
 		c->done = 1;
 		return;
 	}
-	c->off = (int64_t)t->co[c->chunk];
+	c->off = chunk_offset(t, c->chunk);
 	for (uint32_t k = s - c->j; k < s; k++)
 		c->off += sample_size(t, k);
 	/* timing */
@@ -683,7 +727,7 @@ static void cursor_advance(const struct trk *t, struct cursor *c)
 		}
 		while (c->srun + 1 < t->stsc_n && c->chunk + 1 >= t->stsc[c->srun + 1].first)
 			c->srun++;
-		c->off = (int64_t)t->co[c->chunk];
+		c->off = chunk_offset(t, c->chunk);
 	}
 	if (c->i >= t->nsamples) {
 		c->done = 1;
@@ -745,7 +789,7 @@ mp4idx *mp4idx_open(const struct mp4_io *io, int64_t moov_off, int64_t moov_size
 	struct parser p = {.io = io, .pos = -1, .x = x, .err = err, .errcap = errcap};
 	if (err && errcap)
 		err[0] = '\0';
-	if (!x || goto_pos(&p, moov_off)) {
+	if (!x || moov_off < 0 || moov_size < 8 || moov_off > INT64_MAX - moov_size || goto_pos(&p, moov_off)) {
 		free(x);
 		return NULL;
 	}
@@ -757,9 +801,19 @@ mp4idx *mp4idx_open(const struct mp4_io *io, int64_t moov_off, int64_t moov_size
 		mp4idx_close(x);
 		return NULL;
 	}
-	for (int k = 0; k < MP4_KINDS; k++)
-		if (x->trk[k])
-			cursor_set(x->trk[k], &x->trk[k]->cur, 0);
+	for (int k = 0; k < MP4_KINDS; k++) {
+		struct trk *t = x->trk[k];
+		if (t) {
+			if (x->movie_ts) {
+				t->delay = (int64_t)((uint64_t)t->delay_movie * t->timescale / x->movie_ts);
+				/* FFmpeg handles edits that cut more than a little encoder padding off the end. */
+				double end = (double)t->media_time / t->timescale + (double)t->edit_duration / x->movie_ts;
+				if (t->edit_duration && (double)t->mdhd_duration / t->timescale - end > 0.25)
+					x->partial = 1;
+			}
+			cursor_set(t, &t->cur, 0);
+		}
+	}
 	return x;
 }
 
@@ -800,6 +854,11 @@ double mp4idx_duration(const mp4idx *x)
 size_t mp4idx_bytes(const mp4idx *x)
 {
 	return x->bytes;
+}
+
+int mp4idx_complete(const mp4idx *x)
+{
+	return !x->partial;
 }
 
 void mp4idx_enable(mp4idx *x, enum mp4_kind kind, int on)
@@ -856,7 +915,7 @@ void mp4idx_seek(mp4idx *x, double seconds)
 int mp4_find_moov(const struct mp4_io *io, int64_t file_size, int64_t *off, int64_t *size)
 {
 	int64_t pos = 0;
-	for (int n = 0; n < 64 && (file_size < 0 || pos + 8 <= file_size); n++) {
+	for (int n = 0; n < 64 && (file_size < 0 || file_size - pos >= 8); n++) {
 		uint8_t h[16];
 		int got = 0;
 		if (io->seek(io->ctx, pos))
@@ -886,17 +945,13 @@ int mp4_find_moov(const struct mp4_io *io, int64_t file_size, int64_t *off, int6
 		} else if (len == 0) {
 			len = file_size > pos ? (uint64_t)(file_size - pos) : 0;
 		}
-		if (len < 8)
+		int header = be32(h) == 1 ? 16 : 8;
+		if (len < (uint64_t)header || len > (uint64_t)(INT64_MAX - pos) ||
+			(file_size >= 0 && len > (uint64_t)(file_size - pos)))
 			return -1;
 		if (type == FOURCC('m', 'o', 'o', 'v')) {
-			if (file_size >= 0 && pos + (int64_t)len > file_size)
-				return -1;
-			*off = pos + 8;
-			*size = (int64_t)len - 8;
-			if (be32(h) == 1) { /* 64-bit size: payload starts 8 bytes later */
-				*off += 8;
-				*size -= 8;
-			}
+			*off = pos + header;
+			*size = (int64_t)len - header;
 			return 0;
 		}
 		pos += (int64_t)len;

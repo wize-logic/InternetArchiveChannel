@@ -1,5 +1,6 @@
 #include "net/http_parse.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,11 +20,50 @@ static void copy_value(const char *v, size_t len, char *out, size_t cap)
 	out[len] = '\0';
 }
 
+static int64_t read_decimal(const char **p)
+{
+	if (**p < '0' || **p > '9')
+		return -1;
+	char *end;
+	errno = 0;
+	long long value = strtoll(*p, &end, 10);
+	*p = end;
+	return errno ? -1 : value;
+}
+
+static void parse_range(const char *p, struct http_head *h)
+{
+	if (strncasecmp(p, "bytes ", 6) != 0)
+		return;
+	p += 6;
+	if (strncmp(p, "*/", 2) == 0) {
+		p += 2;
+		int64_t total = read_decimal(&p);
+		if (total >= 0 && !*p)
+			h->range_total = total;
+		return;
+	}
+	int64_t first = read_decimal(&p);
+	if (first < 0 || *p++ != '-')
+		return;
+	int64_t last = read_decimal(&p);
+	if (last < first || *p++ != '/')
+		return;
+	if (strcmp(p, "*") != 0) {
+		int64_t total = read_decimal(&p);
+		if (total <= last || *p)
+			return;
+		h->range_total = total;
+	}
+	h->range_start = first;
+	h->range_end = last;
+}
+
 int http_parse_head(const char *block, size_t len, struct http_head *h)
 {
 	memset(h, 0, sizeof *h);
 	h->content_length = -1;
-	h->range_total = -1;
+	h->range_start = h->range_end = h->range_total = -1;
 	h->retry_after = -1;
 	int minor = 1;
 	if (len < 12 || sscanf(block, "HTTP/1.%d %d", &minor, &h->status) != 2)
@@ -61,11 +101,8 @@ int http_parse_head(const char *block, size_t len, struct http_head *h)
 				copy_value(v, vl, h->date, sizeof h->date);
 			else if (KEY("Retry-After"))
 				h->retry_after = atoi(val);
-			else if (KEY("Content-Range")) {
-				const char *slash = strrchr(val, '/');
-				if (slash && slash[1] != '*')
-					h->range_total = strtoll(slash + 1, NULL, 10);
-			}
+			else if (KEY("Content-Range"))
+				parse_range(val, h);
 #undef KEY
 		}
 		p = nl ? nl + 1 : end;

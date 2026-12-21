@@ -5,6 +5,7 @@
 
 #include "app/app.h"
 #include "media/player.h"
+#include "net/http.h"
 
 static struct nowplaying g_np;
 
@@ -33,16 +34,24 @@ void nowplaying_frame(void)
 {
 	/* A progress line every 10 s while playing: position, state, buffer, output underruns. */
 	static uint64_t last_log;
+	static uint32_t last_bytes;
 	uint64_t now = wl_platform_time_us();
 	if (g_np.active && now - last_log > 10000000u) {
+		/* Download rate over the interval (all HTTP traffic, nearly all of it the media). */
+		struct http_stats hs;
+		http_get_stats(&hs);
+		unsigned kbps = last_log ? (unsigned)((uint64_t)(hs.bytes_in - last_bytes) * 1000u / (now - last_log)) : 0;
 		last_log = now;
+		last_bytes = hs.bytes_in;
 		uint32_t shown, skipped, dropped;
 		player_video_stats(&shown, &skipped, &dropped);
-		WL_LOG_I("NP", "%.1f / %.1f s, state %d, buffer %.0f%%, underruns %u, video %u shown %u late %u dropped, heap %d KB",
+		WL_LOG_I("NP", "%.1f / %.1f s, state %d, buffer %.0f%%, underruns %u, video %u shown %u late %u dropped, heap %d KB, rebuffers %u, ahead %.1f s, net %u KB/s",
 			player_position(), player_duration(), (int)player_get_state(), (double)(player_buffer_level() * 100),
-			wl_platform_audio_underruns(), shown, skipped, dropped, player_heap_used_kb());
+			wl_platform_audio_underruns(), shown, skipped, dropped, player_heap_used_kb(), player_rebuffers(),
+			player_ahead_seconds(), kbps);
 	}
-	if (g_np.active && player_get_state() == PL_ENDED) {
+	/* The video screen closes itself on EOF. Only audio playlists advance here. */
+	if (g_np.active && !g_np.is_video && player_get_state() == PL_ENDED) {
 		if (g_np.current + 1 < g_np.count)
 			nowplaying_play(g_np.current + 1);
 		else

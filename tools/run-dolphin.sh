@@ -82,6 +82,8 @@ rm -f "$LOG"
 # ASPECT=4:3 sets the emulated console's aspect-ratio setting (SYSCONF IPL.AR); default 16:9.
 ARGS=()
 [ "${ASPECT:-16:9}" = "4:3" ] && ARGS+=(-C SYSCONF.IPL.AR=0)
+# OVERCLOCK=0.7 runs the emulated CPU at 70% speed, to see how playback copes with less CPU.
+[ -n "${OVERCLOCK:-}" ] && ARGS+=(-C Dolphin.Core.OverclockEnable=True -C "Dolphin.Core.Overclock=$OVERCLOCK")
 (cd "$DOLPHIN_DIR" && ./Dolphin.exe -u "$WIN_USER_DIR" -b -v "${VIDEO_BACKEND:-Null}" "${ARGS[@]}" "${BOOT[@]}" >/dev/null 2>&1 &)
 # Stop only this run's Dolphin (its command line names our user folder): other sessions may be
 # running their own Dolphin at the same time.

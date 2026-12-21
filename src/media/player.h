@@ -23,6 +23,11 @@ double player_position(void); /* seconds */
 double player_duration(void); /* seconds, 0 if unknown */
 /* 0..1 of the read-ahead buffer target, for a "buffering" indicator. */
 float player_buffer_level(void);
+/* The playback clock is held while seeking or waiting for enough PCM to resume. */
+int player_buffering(void);
+uint32_t player_rebuffers(void);
+/* Seconds of sound decoded or read ahead of the clock. */
+double player_ahead_seconds(void);
 const char *player_error(void);
 /* What a long load is doing ("Reading the video index..."), or "" for the plain "Loading". */
 const char *player_status(void);

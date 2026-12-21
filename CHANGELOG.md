@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Hour-long videos play without stopping to rebuffer.** A 93-minute VHS recording (712x480
+  H.264) stopped for "Buffering..." every 5 s or so on the Wii, with the download well ahead. The
+  decode loop read one packet a pass. A pass that decodes a video frame takes 20-30 ms, and 30 fps
+  video with AAC audio needs ~77 packets a second, so the reads fell behind and the audio ran dry.
+  It now reads up to 64 packets before decoding each frame. Long MP4s (the compact index, so any
+  over ~45 min) also read ahead into the packet queues, about 25 s of sound for an SD derivative.
+  After a real network stall, playback waits for 6 s of read-ahead before going on, so a link
+  slower than the video pauses now and then instead of stuttering. Dolphin with the CPU at 60%
+  showed the hardware's pattern before (16 rebuffers in 3 min) and none after, on two tapes
+  (93 and 104 min), and none at 50% with a seek to the middle. The progress log adds the read-ahead
+  (`ahead`) and the download rate (`net`): IA's SD derivatives need about 105 KB/s.
+- **Files with long names play.** File names were cut at 191 characters, so a TV recording named
+  for every show on the tape got a URL to a file that didn't exist ("Couldn't open the file
+  (network)"). Names up to 319 characters are kept whole, and longer ones are left out instead of
+  truncated.
 - **WiiConnect24 is paused while the channel runs.** With WiiConnect24 on, the Wii sends and
   downloads in the background every few minutes, which slows the network and the NAND. The
   channel pauses its scheduler at start-up and resumes it on every way out (HOME, Reset, power).

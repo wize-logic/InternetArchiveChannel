@@ -46,9 +46,10 @@ struct http_result {
 	int error;            /* HTTP_ERR_* when FAILED */
 	uint8_t *body;        /* NUL-terminated for convenience (not counted in body_len) */
 	size_t body_len;
+	int64_t range_start, range_end; /* inclusive, from Content-Range */
 	int64_t total_size;   /* entity size from Content-Range or Content-Length, -1 unknown */
 	char content_type[64];
-	char final_url[512];
+	char final_url[1024];
 	uint32_t elapsed_ms;
 };
 
