@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **WiiConnect24 is paused while the channel runs.** With WiiConnect24 on, the Wii sends and
+  downloads in the background every few minutes, which slows the network and the NAND. The
+  channel pauses its scheduler at start-up and resumes it on every way out (HOME, Reset, power).
+- **Wi-Fi roaming is off while the channel runs.** IOS's Wi-Fi driver scans for a better access
+  point about every 10 s while connected, and each scan stalls the connection (streams stutter,
+  downloads slow). On Wi-Fi the channel turns the driver's roaming off over `/dev/wl0` and checks
+  every 5 s that it stays off, since the driver turns it back on when it reconnects. A wired
+  connection is left alone. Both come from melee-wii's `wifi.c`.
+- The build needs libogc 3.1.0.
+
 ## 1.1.1 (2026-10-18)
 
 - **Images that never opened now load.** iiif.archive.org answers 400 when an image is already

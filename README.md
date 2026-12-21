@@ -29,7 +29,8 @@ The app keeps its settings, Wayback bookmarks and cookies, logs and a TLS random
 
 ## Building
 
-Requirements: devkitPro with `devkitPPC` and `libogc`, plus CMake ≥ 3.20 and Python 3.
+Requirements: devkitPro with `devkitPPC`, `libogc` 3.1.0 and `general-tools` (for `bin2s`), plus
+CMake ≥ 3.20 and Python 3.
 
 ```sh
 # 1. Third-party libraries not shipped by devkitPro (installed into deps/, no sudo needed)
@@ -80,7 +81,7 @@ The video spike also needs `tools/build-deps.sh ffmpeg` before building.
 
 | Path | Contents |
 |---|---|
-| `src/app/` | Screens (home, results, item, players, viewer, Wayback), main loop |
+| `src/app/` | Screens (home, results, item, players, viewer, Wayback), main loop, WiiConnect24 and Wi-Fi |
 | `src/ui/` | Immediate-mode widgets, fonts, input, on-screen keyboard, autotest script player |
 | `src/core/` | Platform shims (time, mutex), logging, settings |
 | `src/net/` | Socket shim (libogc `net_*` / BSD), entropy, mbedTLS, HTTP client |

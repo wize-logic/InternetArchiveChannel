@@ -1,5 +1,6 @@
 /* Brings networking up off the UI thread: DHCP can take several seconds on the Wii. */
 #include "app/app.h"
+#include "app/wifi.h"
 #include "core/platform.h"
 #include "net/http.h"
 #include "net/sock.h"
@@ -17,6 +18,8 @@ static void *boot(void *arg)
 		g_state = NET_FAILED;
 		return NULL;
 	}
+	WL_LOG_I("NET", "%s", wifi_wc24_status());
+	wifi_roam_guard_start(); /* Wi-Fi only: the driver's ~10 s roaming scan stalls the connection */
 	int rc = tls_global_init(APP_DIR "/cacert.pem", APP_DIR "/seed.bin", TLS_FLAGS_DEFAULT);
 	if (rc != 0) {
 		WL_LOG_E("NET", "TLS init failed (-0x%04x)", (unsigned)-rc);

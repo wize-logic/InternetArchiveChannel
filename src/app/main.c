@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "app/app.h"
+#include "app/wifi.h"
 #include "core/log.h"
 #include "media/player.h"
 #include "net/http.h"
@@ -180,6 +181,13 @@ static int init_platform(void)
 	return 0;
 }
 
+/* Every way out: WiiConnect24's scheduler as it was before the channel paused it. */
+WL_NORETURN static void leave(WlExitTarget target)
+{
+	wifi_wc24_resume();
+	wl_platform_exit(target);
+}
+
 int main(int argc, char **argv)
 {
 	(void)argc;
@@ -187,7 +195,10 @@ int main(int argc, char **argv)
 	const WlExitTarget exit_to = WL_EXIT_LOADER;
 
 	if (init_platform() != 0)
-		wl_platform_exit(exit_to);
+		leave(exit_to);
+	/* WiiConnect24's background sends and downloads held off while the channel runs (wifi.c);
+	 * asked early so the pause lands before the network comes up. */
+	wifi_wc24_suspend();
 
 	settings_defaults(&app_settings);
 	settings_load(&app_settings, SETTINGS_PATH);
@@ -201,7 +212,7 @@ int main(int argc, char **argv)
 
 	if (font_system_init() != 0) {
 		WL_LOG_E("APP", "font init failed");
-		wl_platform_exit(exit_to);
+		leave(exit_to);
 	}
 	ui_init();
 	ui_set_overscan(app_settings.overscan);
@@ -212,7 +223,7 @@ int main(int argc, char **argv)
 	theme.huge = font_load_mem(NotoSans_Bold_ttf, NotoSans_Bold_ttf_size, 44);
 	if (!theme.small || !theme.body || !theme.heading || !theme.title || !theme.huge) {
 		WL_LOG_E("APP", "font load failed");
-		wl_platform_exit(exit_to);
+		leave(exit_to);
 	}
 
 	art_load();
@@ -227,7 +238,7 @@ int main(int argc, char **argv)
 		uint32_t sys = wl_platform_system_events();
 		if (sys & WL_SYS_POWER) {
 			wl_platform_log_flush();
-			wl_platform_exit(WL_EXIT_POWER_OFF);
+			leave(WL_EXIT_POWER_OFF);
 		}
 		if (sys & WL_SYS_RESET)
 			break;
@@ -262,5 +273,5 @@ int main(int argc, char **argv)
 	player_shutdown();
 	WL_LOG_I("APP", "exiting to loader");
 	wl_platform_log_flush();
-	wl_platform_exit(exit_to);
+	leave(exit_to);
 }
