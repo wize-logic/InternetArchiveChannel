@@ -12,6 +12,7 @@
 
 #define MAX_CHUNKS 8
 #define RETRIES 3
+#define STALL_MS 3000 /* no byte for this long: continue the chunk on a new connection */
 
 struct chunk {
 	int64_t start;
@@ -90,6 +91,8 @@ static void request(media_stream *s, struct chunk *c, int64_t start, int tries)
 	o.max_body = (size_t)s->chunk_size;
 	o.timeout_ms = 45000;
 	o.priority = 5;
+	/* Playback needs the chunks in order, so one stuck response holds up everything behind it. */
+	o.stall_ms = STALL_MS;
 	c->start = start;
 	c->tries = tries;
 	/* A storage node can go away mid-video. Ask the original URL for a new redirect on the last try. */

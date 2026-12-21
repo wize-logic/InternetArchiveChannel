@@ -203,6 +203,10 @@ if(NOT IAC_WII)
 	target_link_libraries(test_http_parse PRIVATE iac_net)
 	add_test(NAME http_parse COMMAND test_http_parse)
 
+	add_executable(test_http_stall tests/test_http_stall.c)
+	target_link_libraries(test_http_stall PRIVATE iac_net)
+	add_test(NAME http_stall COMMAND test_http_stall)
+
 	add_executable(test_ia tests/test_ia.c src/ia/ia.c third_party/cjson/cJSON.c)
 	target_include_directories(test_ia PRIVATE src third_party/cjson)
 	target_link_libraries(test_ia PRIVATE iac_net)

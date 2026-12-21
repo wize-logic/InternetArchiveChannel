@@ -45,10 +45,10 @@ void nowplaying_frame(void)
 		last_bytes = hs.bytes_in;
 		uint32_t shown, skipped, dropped;
 		player_video_stats(&shown, &skipped, &dropped);
-		WL_LOG_I("NP", "%.1f / %.1f s, state %d, buffer %.0f%%, underruns %u, video %u shown %u late %u dropped, heap %d KB, rebuffers %u, ahead %.1f s, net %u KB/s",
+		WL_LOG_I("NP", "%.1f / %.1f s, state %d, buffer %.0f%%, underruns %u, video %u shown %u late %u dropped, heap %d KB, rebuffers %u, ahead %.1f s, net %u KB/s, stalls %u",
 			player_position(), player_duration(), (int)player_get_state(), (double)(player_buffer_level() * 100),
 			wl_platform_audio_underruns(), shown, skipped, dropped, player_heap_used_kb(), player_rebuffers(),
-			player_ahead_seconds(), kbps);
+			player_ahead_seconds(), kbps, hs.stalls);
 	}
 	/* The video screen closes itself on EOF. Only audio playlists advance here. */
 	if (g_np.active && !g_np.is_video && player_get_state() == PL_ENDED) {

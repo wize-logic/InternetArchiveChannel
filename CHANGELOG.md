@@ -13,6 +13,18 @@
   showed the hardware's pattern before (16 rebuffers in 3 min) and none after, on two tapes
   (93 and 104 min), and none at 50% with a seek to the middle. The progress log adds the read-ahead
   (`ahead`) and the download rate (`net`): IA's SD derivatives need about 105 KB/s.
+- **A download that stalls or crawls partway goes on from where it stopped.** Some archive.org
+  storage nodes slow a response to a trickle part-way through (16 KB every 0.5-2 s, sometimes
+  nothing for 10-25 s). On the node holding a 78-minute 3.1 Mbps tape, a third of 512 KB Range
+  requests did, taking 17-75 s, while a new request for the same bytes came back in about 1.4 s.
+  The video needs its chunks in order, so every slow one emptied the read-ahead and the Wii played
+  76 s of the tape in about 200 s. A media chunk now continues on a new connection, asking for just
+  the rest of its range and keeping what arrived, when it gets no byte for 3 s or arrives at under
+  a third of the best rate of the last 10 s (over 2 s; rates count the responses sharing the link,
+  so a link slow for everything is left alone). The answer must be exactly that rest, or the chunk
+  is fetched again. A connection dropped mid-chunk is continued the same way. The progress log
+  counts these (`stalls`). `tests/test_http_stall.c` runs a local server that stalls, trickles and
+  drops responses.
 - **Files with long names play.** File names were cut at 191 characters, so a TV recording named
   for every show on the tape got a URL to a file that didn't exist ("Couldn't open the file
   (network)"). Names up to 319 characters are kept whole, and longer ones are left out instead of

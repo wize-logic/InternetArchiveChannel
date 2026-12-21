@@ -6,7 +6,8 @@
  *
  * The UI thread starts requests and polls their state each frame; nothing calls back into the
  * UI. Bodies are buffered in memory up to opts.max_body. Keep-alive connections are pooled per
- * host; redirects, chunked bodies, Range requests, and retries after 429/503 and 500/502/504 are handled here. */
+ * host; redirects, chunked bodies, Range requests, and retries after 429/503 and 500/502/504 are handled here.
+ * A Range download that stalls or loses its connection part-way continues from where it stopped. */
 #ifndef IAC_HTTP_H
 #define IAC_HTTP_H
 
@@ -36,6 +37,9 @@ struct http_opts {
 	size_t max_body;     /* default 4 MiB */
 	int timeout_ms;      /* whole request including redirects/retries; default 60 s */
 	int priority;        /* higher first when connections are scarce (thumbnails 0, pages 10) */
+	int stall_ms;        /* 0: off. Once the request is sent, no byte for this long means the
+	                      * connection is stuck: a Range download asks for the rest on a new one,
+	                      * keeping what arrived; anything else starts over. */
 };
 
 typedef struct http_req http_req;
@@ -72,6 +76,8 @@ struct http_stats {
 	uint32_t active, queued, connections, completed, failed, bytes_in;
 	uint32_t throttled; /* 429/503 answers retried so far (the server is rate-limiting us) */
 	uint32_t waiting;   /* requests held back right now by a 429/503 (retry wait or host cooldown) */
+	uint32_t stalls;    /* stuck connections given up on (opts.stall_ms) */
+	uint32_t resumed;   /* Range downloads continued on a new connection after a stall or drop */
 };
 void http_get_stats(struct http_stats *out);
 

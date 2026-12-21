@@ -21,6 +21,13 @@
 #define IDLE_KEEP_MS 15000
 #define MAX_REDIRECTS 8
 #define MAX_ATTEMPTS 3 /* network errors, 429/503, and 500/502/504 */
+#define MAX_RESUMES 8  /* a Range download continued after a stall or a dropped connection */
+/* A response arriving at under a third of the best recent rate is slow (opts.stall_ms requests):
+ * measured over 2 s windows (or a whole quicker response), against the best of the last 10 s. */
+#define SLOW_WINDOW_MS 2000
+#define SLOW_RECENT_MS 10000
+#define SLOW_FACTOR 3
+#define RATE_HISTORY 8
 #define HEAD_MAX 16384
 #define USER_AGENT "IAChannel (Nintendo Wii; +https://github.com/wize-logic/InternetArchiveChannel)"
 
@@ -62,6 +69,11 @@ struct http_req {
 	int64_t body_remaining; /* -1: until the connection closes */
 	int discard;            /* redirect/retry: body ignored */
 	int throttle_wait;      /* waiting out a 429/503 before the retry */
+	uint64_t last_rx_ms;    /* request fully sent, or the last bytes received: for opts.stall_ms */
+	uint64_t win_ms;        /* start of the current rate window in the body */
+	uint32_t win_bytes;
+	size_t resume_at;       /* body bytes kept from before a resume; the Range asks for the rest */
+	int resumes;
 	size_t cap;
 	struct http_req *next;
 };
@@ -75,6 +87,12 @@ static struct {
 	struct conn conns[MAX_CONNS];
 	struct http_stats stats;
 	uint8_t rx[16384];
+	struct {
+		uint64_t at_ms;
+		uint32_t bytes_per_s;
+	} rates[RATE_HISTORY]; /* recent windows of opts.stall_ms responses */
+	int rate_next;
+	int sharing; /* opts.stall_ms responses arriving at once, as of this pass of the network thread */
 } g;
 
 void http_opts_default(struct http_opts *o)
@@ -84,6 +102,7 @@ void http_opts_default(struct http_opts *o)
 	o->max_body = 4u << 20;
 	o->timeout_ms = 60000;
 	o->priority = 0;
+	o->stall_ms = 0;
 }
 
 const char *http_strerror(int err)
@@ -230,6 +249,7 @@ static void reset_response(struct http_req *r)
 	r->head_len = 0;
 	memset(&r->hh, 0, sizeof r->hh);
 	r->res.body_len = 0;
+	r->resume_at = 0;
 	r->res.total_size = -1;
 	r->res.content_type[0] = '\0';
 	r->discard = 0;
@@ -284,9 +304,34 @@ static void cooldown_set(const char *host, uint64_t until)
 		g_cool[slot].until = until;
 }
 
+/* A Range download that stopped partway (stalled, or the connection dropped): ask for the rest
+ * on a new connection and keep what arrived. archive.org storage nodes sometimes stop sending
+ * mid-response for 15-20 s, while a new request for the same bytes starts at once. */
+static int resume_range(struct http_req *r)
+{
+	if (r->opts.range_start < 0 || r->res.body_len == 0 || r->resumes >= MAX_RESUMES)
+		return 0;
+	/* Either a 206 part-way through its body, or a resumed request that hasn't been answered yet. */
+	int partial = r->phase == R_BODY && r->hh.status == 206 && !r->hh.chunked && !r->discard &&
+		r->body_remaining > 0;
+	if (!partial && r->resume_at != r->res.body_len)
+		return 0;
+	release_conn(r, 0);
+	r->resume_at = r->res.body_len;
+	r->resumes++;
+	r->head_len = 0;
+	memset(&r->hh, 0, sizeof r->hh);
+	r->phase = R_QUEUED;
+	r->not_before_ms = 0;
+	g.stats.resumed++;
+	return 1;
+}
+
 /* Network-level failure: retry quietly if nothing was received yet, else give up. */
 static void fail_or_retry(struct http_req *r, int err)
 {
+	if (resume_range(r))
+		return;
 	int fresh = r->conn && r->conn->responses > 0; /* a stale keep-alive connection */
 	release_conn(r, 0);
 	if (r->phase <= R_HEAD && r->res.body_len == 0 && (fresh || r->attempts + 1 < MAX_ATTEMPTS)) {
@@ -304,11 +349,13 @@ static void build_request(struct http_req *r)
 {
 	char range[64] = "";
 	if (r->opts.range_start >= 0) {
+		/* After a resume, the first answer's range says where the kept bytes began. */
+		long long from = r->resume_at ? (long long)r->res.range_start + (long long)r->resume_at
+					      : (long long)r->opts.range_start;
 		if (r->opts.range_end >= 0)
-			snprintf(range, sizeof range, "Range: bytes=%lld-%lld\r\n", (long long)r->opts.range_start,
-				(long long)r->opts.range_end);
+			snprintf(range, sizeof range, "Range: bytes=%lld-%lld\r\n", from, (long long)r->opts.range_end);
 		else
-			snprintf(range, sizeof range, "Range: bytes=%lld-\r\n", (long long)r->opts.range_start);
+			snprintf(range, sizeof range, "Range: bytes=%lld-\r\n", from);
 	}
 	int n = snprintf(r->reqbuf, sizeof r->reqbuf,
 		"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " USER_AGENT "\r\nAccept: */*\r\n"
@@ -421,18 +468,27 @@ static int feed_body(struct http_req *r, uint8_t *data, size_t n, int *err)
 	return 0;
 }
 
-static void head_parsed(struct http_req *r)
+/* Returns nonzero when a resumed Range request was answered with other bytes than the rest. */
+static int head_parsed(struct http_req *r)
 {
 	struct http_head *h = &r->hh;
 	if (h->date[0])
 		tls_note_server_date(h->date);
 	snprintf(r->res.content_type, sizeof r->res.content_type, "%s", h->content_type);
 	int st = h->status;
-	r->res.range_start = h->range_start;
-	r->res.range_end = h->range_end;
-	r->res.total_size = st == 206 || st == 416 ? h->range_total : h->content_length;
 	r->discard = (st >= 300 && st < 400 && h->location[0]) ||
 		((st == 429 || st == 503 || st == 500 || st == 502 || st == 504) && r->attempts + 1 < MAX_ATTEMPTS);
+	if (r->resume_at && !r->discard) {
+		/* The kept bytes stay valid only if this is exactly the rest of the same range of the same file. */
+		if (st != 206 || h->chunked || h->range_start != r->res.range_start + (int64_t)r->resume_at ||
+			h->range_end != r->res.range_end || h->range_total != r->res.total_size ||
+			h->content_length != h->range_end - h->range_start + 1)
+			return HTTP_ERR_PROTOCOL;
+	} else if (!r->resume_at) {
+		r->res.range_start = h->range_start;
+		r->res.range_end = h->range_end;
+		r->res.total_size = st == 206 || st == 416 ? h->range_total : h->content_length;
+	}
 	if (h->chunked) {
 		chunked_init(&r->ch);
 	} else if (st == 204 || st == 304 || (st >= 100 && st < 200)) {
@@ -444,6 +500,36 @@ static void head_parsed(struct http_req *r)
 		h->keep_alive = 0;
 	}
 	r->phase = R_BODY;
+	r->win_ms = plat_ms();
+	r->win_bytes = 0;
+	return 0;
+}
+
+/* Rate of r's current window, per connection times the responses sharing the link, so sharing
+ * it fairly doesn't look slow. Ends the window and remembers the rate. */
+static uint32_t end_window(struct http_req *r, uint64_t now)
+{
+	uint64_t scaled = (uint64_t)r->win_bytes * 1000u * (uint64_t)(g.sharing > 0 ? g.sharing : 1) / (now - r->win_ms);
+	uint32_t rate = scaled > UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
+	g.rates[g.rate_next].at_ms = now;
+	g.rates[g.rate_next].bytes_per_s = rate;
+	g.rate_next = (g.rate_next + 1) % RATE_HISTORY;
+	r->win_ms = now;
+	r->win_bytes = 0;
+	return rate;
+}
+
+/* 1 if r's window, once SLOW_WINDOW_MS long, ran at under 1/SLOW_FACTOR of the best rate of the
+ * last SLOW_RECENT_MS. A link that is slow for every connection never looks slow here. */
+static int slow_window(struct http_req *r, uint64_t now)
+{
+	if (r->phase != R_BODY || now - r->win_ms < SLOW_WINDOW_MS)
+		return 0;
+	uint32_t best = 0;
+	for (int i = 0; i < RATE_HISTORY; i++)
+		if (g.rates[i].at_ms && now - g.rates[i].at_ms <= SLOW_RECENT_MS && g.rates[i].bytes_per_s > best)
+			best = g.rates[i].bytes_per_s;
+	return (uint64_t)end_window(r, now) * SLOW_FACTOR < best;
 }
 
 /* Advances r on its ready connection as far as possible without blocking. */
@@ -460,8 +546,10 @@ static void drive_req(struct http_req *r)
 				return;
 			}
 			r->req_sent += (size_t)n;
-			if (r->req_sent == r->req_len)
+			if (r->req_sent == r->req_len) {
 				r->phase = R_HEAD;
+				r->last_rx_ms = plat_ms();
+			}
 		} else if (r->phase == R_HEAD) {
 			int n = conn_read(c, r->head + r->head_len, HEAD_MAX - 1 - r->head_len);
 			if (n == SOCK_WOULD_BLOCK)
@@ -470,6 +558,7 @@ static void drive_req(struct http_req *r)
 				fail_or_retry(r, HTTP_ERR_IO);
 				return;
 			}
+			r->last_rx_ms = plat_ms();
 			r->head_len += (size_t)n;
 			r->head[r->head_len] = '\0';
 			char *end = strstr(r->head, "\r\n\r\n");
@@ -488,7 +577,13 @@ static void drive_req(struct http_req *r)
 				finish(r, HTTP_FAILED, HTTP_ERR_PROTOCOL);
 				return;
 			}
-			head_parsed(r);
+			if (head_parsed(r) != 0) {
+				log_printf("http: resumed range from %s didn't match the rest of the first answer\n", r->url.host);
+				release_conn(r, 0);
+				remove_active(r);
+				finish(r, HTTP_FAILED, HTTP_ERR_PROTOCOL);
+				return;
+			}
 			size_t extra = r->head_len - head_bytes;
 			int err = 0, done = r->body_remaining == 0 && !r->hh.chunked;
 			if (extra && !done)
@@ -515,6 +610,8 @@ static void drive_req(struct http_req *r)
 				fail_or_retry(r, HTTP_ERR_IO);
 				return;
 			}
+			r->last_rx_ms = plat_ms();
+			r->win_bytes += (uint32_t)n;
 			int err = 0;
 			int done = feed_body(r, g.rx, (size_t)n, &err);
 			if (err) {
@@ -524,6 +621,10 @@ static void drive_req(struct http_req *r)
 				return;
 			}
 			if (done) {
+				/* A whole response is often quicker than a window: its rate counts as one too. */
+				uint64_t now = plat_ms();
+				if (r->opts.stall_ms > 0 && now - r->win_ms >= SLOW_WINDOW_MS / 8)
+					end_window(r, now);
 				response_complete(r, 1);
 				return;
 			}
@@ -644,6 +745,7 @@ static void drive_conn(struct conn *c)
 
 /* ---- the network thread ---------------------------------------------------------------- */
 
+
 static void *net_thread(void *arg)
 {
 	(void)arg;
@@ -690,6 +792,9 @@ static void *net_thread(void *arg)
 
 		/* Drive every connection, retire stale idle ones, then wait for socket activity. */
 		int fds[MAX_CONNS], ev[MAX_CONNS], rev[MAX_CONNS], n = 0, pending = 0, busy = 0;
+		g.sharing = 0;
+		for (int i = 0; i < MAX_CONNS; i++)
+			g.sharing += g.conns[i].req && g.conns[i].req->opts.stall_ms > 0 && g.conns[i].req->phase == R_BODY;
 		for (int i = 0; i < MAX_CONNS; i++) {
 			struct conn *c = &g.conns[i];
 			if (c->state == C_FREE)
@@ -697,6 +802,29 @@ static void *net_thread(void *arg)
 			drive_conn(c);
 			if (c->state == C_FREE)
 				continue;
+			struct http_req *r = c->req;
+			uint64_t t = plat_ms();
+			if (r && r->opts.stall_ms > 0 && c->state == C_READY && (r->phase == R_HEAD || r->phase == R_BODY) &&
+				(t - r->last_rx_ms > (uint64_t)r->opts.stall_ms || slow_window(r, t))) {
+				/* Stuck (nothing for stall_ms) or crawling: continue a partial Range on a new
+				 * connection, or start over (a connection that never answered counts as one
+				 * failed attempt). */
+				g.stats.stalls++;
+				if (!resume_range(r)) {
+					int fresh = c->responses > 0;
+					release_conn(r, 0);
+					if (r->phase == R_BODY && r->res.body_len > 0 && !r->discard) {
+						remove_active(r);
+						finish(r, HTTP_FAILED, HTTP_ERR_TIMEOUT);
+					} else if (fresh || ++r->attempts < MAX_ATTEMPTS) {
+						reset_response(r);
+					} else {
+						remove_active(r);
+						finish(r, HTTP_FAILED, HTTP_ERR_TIMEOUT);
+					}
+				}
+				continue;
+			}
 			if (c->state == C_READY && !c->req) {
 				if (plat_ms() - c->idle_since > IDLE_KEEP_MS)
 					conn_close(c);
