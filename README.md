@@ -85,7 +85,7 @@ The video spike also needs `tools/build-deps.sh ffmpeg` before building.
 | `src/core/` | Platform shims (time, mutex), logging, settings |
 | `src/net/` | Socket shim (libogc `net_*` / BSD), entropy, mbedTLS, HTTP client |
 | `src/ia/` | archive.org API: URLs, JSON parsing, file choice (host-tested) |
-| `src/media/` | Range streaming, FFmpeg player, audio ring |
+| `src/media/` | Range streaming, FFmpeg player, compact MP4 index, audio ring |
 | `src/gfx/` | Images (PNG/JPEG), YUV→RGB video textures (TEV) |
 | `src/web/` | NetSurf front end and Wayback fetcher |
 | `tools/` | Dependency builds, NetSurf patches, Dolphin runner, wiiload, CA bundle and icon tools |
